@@ -1,0 +1,179 @@
+name: build
+
+# Daily: build the newest MongoDB SERIES.x in the Gentoo tree, unless that
+# image already exists. By hand: any version, or a rebuild with force.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "MongoDB version, e.g. 8.0.34 (empty: newest in the Gentoo tree)"
+        required: false
+      force:
+        description: "Rebuild even if the image exists"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/mongodb-rpi4
+  SERIES: "8.0"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      newest: ${{ steps.pick.outputs.newest }}
+      portage: ${{ steps.pick.outputs.portage }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: pick
+        env:
+          REQUESTED: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          # Pin the snapshot that is checked, so the build sees the same tree.
+          docker pull -q gentoo/portage:latest
+          portage=$(docker inspect --format '{{index .RepoDigests 0}}' gentoo/portage:latest)
+          id=$(docker create gentoo/portage:latest true)
+          docker cp "$id":/var/db/repos/gentoo/dev-db/mongodb ebuilds
+          docker rm -f "$id" >/dev/null
+
+          available=$(ls ebuilds | sed -nE 's/^mongodb-([0-9.]+)(-r[0-9]+)?\.ebuild$/\1/p' | sort -uV)
+          echo "in the tree: $(echo $available)"
+          newest=$(echo "$available" | grep -E "^${SERIES//./\\.}\.[0-9]+$" | tail -n1)
+          version=${REQUESTED:-$newest}
+          if ! echo "$available" | grep -qxF "$version"; then
+            echo "::error::no dev-db/mongodb-$version ebuild in $portage"
+            exit 1
+          fi
+
+          build=true
+          if [ "$FORCE" != true ] && docker manifest inspect "$IMAGE:$version" >/dev/null 2>&1; then
+            echo "$IMAGE:$version exists, nothing to do"
+            build=false
+          fi
+          {
+            echo "version=$version"
+            echo "newest=$([ "$version" = "$newest" ] && echo true || echo false)"
+            echo "portage=$portage"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      PORTAGE: ${{ needs.check.outputs.portage }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup || true
+          df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the Gentoo binary package
+        run: |
+          docker buildx build --target binpkg \
+            --build-arg MONGODB_VERSION="$VERSION" --build-arg PORTAGE="$PORTAGE" \
+            --cache-from type=gha --cache-to type=gha,mode=max,ignore-error=true \
+            --output type=local,dest=binpkg .
+          ls -l binpkg
+
+      - name: Build the image
+        run: |
+          docker buildx build --target runtime \
+            --build-arg MONGODB_VERSION="$VERSION" --build-arg PORTAGE="$PORTAGE" \
+            --cache-from type=gha \
+            --load -t "$IMAGE:$VERSION" .
+          docker image ls "$IMAGE"
+
+      # The runner's cores are newer than a Pi 4's: running natively would not
+      # catch an ARMv8.1+ instruction. qemu's cortex-a72 model would.
+      - name: Test on an emulated Cortex-A72
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user >/dev/null
+          mkdir rootfs
+          docker export "$(docker create "$IMAGE:$VERSION")" | tar -x -C rootfs
+          q() { qemu-aarch64 -cpu cortex-a72 -L "$PWD/rootfs" "$@"; }
+          q rootfs/usr/bin/mongod --version
+          db=$(mktemp -d)
+          q rootfs/usr/bin/mongod --dbpath "$db" --bind_ip 127.0.0.1 --port 27500 \
+            --fork --logpath "$db/mongod.log"
+          ok=$(q rootfs/usr/bin/mongo --quiet --norc --port 27500 \
+            --eval 'db.adminCommand({ping: 1}).ok')
+          q rootfs/usr/bin/mongod --dbpath "$db" --shutdown
+          [ "$ok" = 1 ] || { cat "$db/mongod.log"; exit 1; }
+
+      - name: Test the entrypoint
+        run: |
+          set -euo pipefail
+          pass='a "quoted" \ pass'
+          docker run -d --name t -e MONGO_INITDB_ROOT_USERNAME=ci \
+            -e MONGO_INITDB_ROOT_PASSWORD="$pass" "$IMAGE:$VERSION"
+          ping() {
+            for _ in $(seq 30); do
+              if out=$(docker exec t mongo --quiet --norc -u ci -p "$pass" \
+                  --authenticationDatabase admin --eval 'db.adminCommand({ping: 1}).ok' 2>/dev/null) \
+                  && [ "$out" = 1 ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            docker logs t
+            return 1
+          }
+          ping
+          # --auth is on: without credentials, listing databases is refused
+          anon=$(docker exec t mongo --quiet --norc --eval 'db.adminCommand({listDatabases: 1}).ok')
+          [ "$anon" = 0 ]
+          # a second start keeps the user and auth
+          docker restart t
+          ping
+          docker rm -f t
+
+      - name: Push
+        run: |
+          docker push "$IMAGE:$VERSION"
+          if [ "${{ needs.check.outputs.newest }}" = true ]; then
+            docker tag "$IMAGE:$VERSION" "$IMAGE:$SERIES"
+            docker push "$IMAGE:$SERIES"
+          fi
+
+      - name: Release the binary package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" binpkg/* --clobber
+          else
+            gh release create "$tag" binpkg/* --title "MongoDB $VERSION" --notes \
+              "Image: \`$IMAGE:$VERSION\`. Built from Gentoo's \`dev-db/mongodb-$VERSION\` ebuild ($PORTAGE) with \`-O2 -pipe -mcpu=cortex-a72\`."
+          fi
