@@ -36,8 +36,9 @@ FEATURES="-ipc-sandbox -network-sandbox -pid-sandbox -mount-sandbox"
 EMERGE_DEFAULT_OPTS="--getbinpkg --quiet-build=y --nospinner"
 CONF
 sed -i "s/\${JOBS}/${JOBS}/" /etc/portage/make.conf
-mkdir -p /etc/portage/package.accept_keywords /etc/portage/package.use
+mkdir -p /etc/portage/package.accept_keywords /etc/portage/package.use /etc/portage/package.license
 echo "dev-db/mongodb ~arm64" > /etc/portage/package.accept_keywords/mongodb
+echo "dev-db/mongodb SSPL-1" > /etc/portage/package.license/mongodb
 echo "dev-db/mongodb ssl" > /etc/portage/package.use/mongodb
 EOF
 
