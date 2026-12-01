@@ -145,8 +145,14 @@ jobs:
         run: |
           set -euo pipefail
           pass='a "quoted" \ pass'
+          # the init script mbentley/omada-controller documents for an external MongoDB
+          mkdir initdb
+          curl -fsSL -o initdb/omada.js \
+            https://raw.githubusercontent.com/mbentley/docker-omada-controller/master/external_mongodb/omada.js
+          chmod -R a+rX initdb
           docker run -d --name ep-test -e MONGO_INITDB_ROOT_USERNAME=ci \
-            -e MONGO_INITDB_ROOT_PASSWORD="$pass" "$IMAGE:$VERSION"
+            -e MONGO_INITDB_ROOT_PASSWORD="$pass" -e MONGO_INITDB_DATABASE=omada \
+            -v "$PWD/initdb:/docker-entrypoint-initdb.d:ro" "$IMAGE:$VERSION"
           ping() {
             for _ in $(seq 30); do
               if out=$(docker exec ep-test mongo --quiet --norc -u ci -p "$pass" \
@@ -163,6 +169,10 @@ jobs:
           # --auth is on: without credentials, listing databases is refused
           anon=$(docker exec ep-test mongo --quiet --norc --eval 'db.adminCommand({listDatabases: 1}).ok')
           [ "$anon" = 0 ]
+          # the script's user owns both of the controller's databases
+          docker exec ep-test mongo --quiet --norc -u omada -p 0m4d4 --authenticationDatabase omada \
+            --eval 'db.getSiblingDB("omada_data").t.insertOne({x: 1}); print(db.getSiblingDB("omada_data").t.countDocuments({}))' \
+            | grep -qx 1
           # a second start keeps the user and auth
           docker restart ep-test
           ping

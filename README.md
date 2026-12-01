@@ -39,8 +39,13 @@ The image is a drop-in for the official `mongo` image on the parts deployments r
 - `MONGO_INITDB_ROOT_USERNAME` / `MONGO_INITDB_ROOT_PASSWORD` create a root user on first
   start and turn on `--auth`.
 
-It does not run `/docker-entrypoint-initdb.d` scripts, and the shell is the legacy `mongo`
-shell (MongoDB's build still produces it), not `mongosh`.
+- On that first start, `*.js` files in `/docker-entrypoint-initdb.d` run against
+  `MONGO_INITDB_DATABASE` (default `test`), and `*.sh` files are sourced. The
+  [Omada controller's external MongoDB setup](https://github.com/mbentley/docker-omada-controller/tree/master/external_mongodb)
+  works unchanged; CI runs its `omada.js`.
+
+The shell is the legacy `mongo` shell (MongoDB's build still produces it), not `mongosh`:
+use `mongo` in health checks and init scripts.
 
 The image holds `mongod`, `mongos`, `mongo`, `bash` and exactly the libraries they load,
 taken from the build. There is no distribution underneath.

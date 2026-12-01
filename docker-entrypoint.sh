@@ -50,20 +50,27 @@ js_str() {
 
 user=${MONGO_INITDB_ROOT_USERNAME:-}
 pass=${MONGO_INITDB_ROOT_PASSWORD:-}
+if [[ -n $user || -n $pass ]] && [[ -z $user || -z $pass ]]; then
+	echo >&2 "error: set both MONGO_INITDB_ROOT_USERNAME and MONGO_INITDB_ROOT_PASSWORD, or neither"
+	exit 1
+fi
 
-if [[ -n $user || -n $pass ]]; then
-	if [[ -z $user || -z $pass ]]; then
-		echo >&2 "error: set both MONGO_INITDB_ROOT_USERNAME and MONGO_INITDB_ROOT_PASSWORD, or neither"
-		exit 1
-	fi
+shopt -s nullglob
+initdb=(/docker-entrypoint-initdb.d/*.js /docker-entrypoint-initdb.d/*.sh)
+shopt -u nullglob
+dbpath=$(arg_value --dbpath "$@")
+dbpath=${dbpath:-/data/db}
 
-	dbpath=$(arg_value --dbpath "$@")
-	dbpath=${dbpath:-/data/db}
-	if [[ ! -e $dbpath/WiredTiger ]]; then
-		echo "first start: creating root user '$user'"
-		mongod --dbpath "$dbpath" --bind_ip 127.0.0.1 --port 27099 \
-			--fork --logpath /tmp/mongod-init.log
-		trap 'mongod --dbpath "$dbpath" --shutdown >/dev/null 2>&1 || true' EXIT
+# First start: an empty data directory and something to set up. A private
+# instance on localhost does the setup, without auth, then stops.
+if [[ ! -e $dbpath/WiredTiger ]] && { [[ -n $user ]] || ((${#initdb[@]})); }; then
+	echo "first start: initializing $dbpath"
+	mongod --dbpath "$dbpath" --bind_ip 127.0.0.1 --port 27099 \
+		--fork --logpath /tmp/mongod-init.log
+	trap 'mongod --dbpath "$dbpath" --shutdown >/dev/null 2>&1 || true' EXIT
+
+	if [[ -n $user ]]; then
+		echo "creating root user '$user'"
 		# on stdin, so the password never shows in a process list
 		mongo --quiet --norc --port 27099 admin <<-EOJS
 			db.createUser({
@@ -72,10 +79,24 @@ if [[ -n $user || -n $pass ]]; then
 				roles: [{ role: "root", db: "admin" }]
 			})
 		EOJS
-		mongod --dbpath "$dbpath" --shutdown
-		trap - EXIT
 	fi
 
+	# as the official image: .js run against MONGO_INITDB_DATABASE (default
+	# "test"), .sh are sourced; MONGO_PORT is the private instance's port
+	export MONGO_PORT=27099
+	for f in "${initdb[@]}"; do
+		echo "running $f"
+		case $f in
+			*.js) mongo --quiet --norc --port 27099 "${MONGO_INITDB_DATABASE:-test}" "$f" ;;
+			*.sh) . "$f" ;;
+		esac
+	done
+
+	mongod --dbpath "$dbpath" --shutdown
+	trap - EXIT
+fi
+
+if [[ -n $user ]]; then
 	has_arg --auth "$@" || set -- "$@" --auth
 fi
 
