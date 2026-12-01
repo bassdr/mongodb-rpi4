@@ -55,7 +55,11 @@ COPY docker-entrypoint.sh /out/usr/local/bin/
 RUN <<EOF
 set -eu
 bins="/usr/bin/mongod /usr/bin/mongos /usr/bin/mongo /bin/bash"
-for f in $bins $(lddtree -l $bins | sort -u); do
+# ldd, not lddtree: lddtree missed GCC's runtime (libatomic in
+# /usr/lib/gcc/...), which only the loader's own search finds
+if ldd $bins | grep 'not found'; then exit 1; fi
+libs=$(ldd $bins | awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }' | sort -u)
+for f in $bins $libs; do
 	cp -L --parents "$f" /out
 done
 ln -s bash /out/bin/sh
