@@ -145,28 +145,28 @@ jobs:
         run: |
           set -euo pipefail
           pass='a "quoted" \ pass'
-          docker run -d --name t -e MONGO_INITDB_ROOT_USERNAME=ci \
+          docker run -d --name ep-test -e MONGO_INITDB_ROOT_USERNAME=ci \
             -e MONGO_INITDB_ROOT_PASSWORD="$pass" "$IMAGE:$VERSION"
           ping() {
             for _ in $(seq 30); do
-              if out=$(docker exec t mongo --quiet --norc -u ci -p "$pass" \
+              if out=$(docker exec ep-test mongo --quiet --norc -u ci -p "$pass" \
                   --authenticationDatabase admin --eval 'db.adminCommand({ping: 1}).ok' 2>/dev/null) \
                   && [ "$out" = 1 ]; then
                 return 0
               fi
               sleep 2
             done
-            docker logs t
+            docker logs ep-test
             return 1
           }
           ping
           # --auth is on: without credentials, listing databases is refused
-          anon=$(docker exec t mongo --quiet --norc --eval 'db.adminCommand({listDatabases: 1}).ok')
+          anon=$(docker exec ep-test mongo --quiet --norc --eval 'db.adminCommand({listDatabases: 1}).ok')
           [ "$anon" = 0 ]
           # a second start keeps the user and auth
-          docker restart t
+          docker restart ep-test
           ping
-          docker rm -f t
+          docker rm -f ep-test
 
       - name: Push
         run: |
