@@ -91,6 +91,10 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
+      # The gha cache backend needs the runtime token, which `run` steps do
+      # not get on their own; without it the cache is silently not written.
+      - uses: crazy-max/ghaction-github-runtime@v3
+
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -115,21 +119,27 @@ jobs:
 
       # The runner's cores are newer than a Pi 4's: running natively would not
       # catch an ARMv8.1+ instruction. qemu's cortex-a72 model would.
+      # In a chroot of the image: `qemu -L` alone let the loader read the
+      # runner's ld.so.cache and pick Ubuntu's libraries.
       - name: Test on an emulated Cortex-A72
         run: |
           set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static >/dev/null
           mkdir rootfs
-          docker export "$(docker create "$IMAGE:$VERSION")" | tar -x -C rootfs
-          q() { qemu-aarch64 -cpu cortex-a72 -L "$PWD/rootfs" "$@"; }
-          q rootfs/usr/bin/mongod --version
-          db=$(mktemp -d)
-          q rootfs/usr/bin/mongod --dbpath "$db" --bind_ip 127.0.0.1 --port 27500 \
-            --fork --logpath "$db/mongod.log"
-          ok=$(q rootfs/usr/bin/mongo --quiet --norc --port 27500 \
+          docker export "$(docker create "$IMAGE:$VERSION")" | sudo tar -x -C rootfs
+          sudo mkdir -p rootfs/dev rootfs/proc rootfs/sys rootfs/test-db
+          sudo mount --bind /dev rootfs/dev
+          sudo mount -t proc proc rootfs/proc
+          sudo mount -t sysfs sys rootfs/sys
+          sudo cp /usr/bin/qemu-aarch64-static rootfs/qemu
+          q() { sudo chroot rootfs /qemu -cpu cortex-a72 "$@"; }
+          q /usr/bin/mongod --version
+          q /usr/bin/mongod --dbpath /test-db --bind_ip 127.0.0.1 --port 27500 \
+            --fork --logpath /test-db/mongod.log
+          ok=$(q /usr/bin/mongo --quiet --norc --port 27500 \
             --eval 'db.adminCommand({ping: 1}).ok')
-          q rootfs/usr/bin/mongod --dbpath "$db" --shutdown
-          [ "$ok" = 1 ] || { cat "$db/mongod.log"; exit 1; }
+          q /usr/bin/mongod --dbpath /test-db --shutdown
+          [ "$ok" = 1 ] || { sudo cat rootfs/test-db/mongod.log; exit 1; }
 
       - name: Test the entrypoint
         run: |
