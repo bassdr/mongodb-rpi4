@@ -17,7 +17,11 @@ docker pull ghcr.io/bassdr/mongodb-rpi4:8.0
   built inside `gentoo/stage3` on GitHub's native arm64 runners. The ebuild already removes
   MongoDB's `-march` flags. This repository adds `-O2 -pipe -mcpu=cortex-a72`: only
   instructions a Pi 4 has, scheduled for its core.
-- Every build is tested on qemu's `cortex-a72` CPU model before it is pushed. The runners'
+- The allocator is gperftools' tcmalloc, MongoDB's allocator before 8.0. The 8.0 default,
+  Google's tcmalloc, maps memory near 2^45 and aborts at startup (`MmapAligned() failed`)
+  on Raspberry Pi kernels, which give processes 39-bit (512 GB) address spaces.
+- Every build is tested on qemu's `cortex-a72` CPU model, limited to a 39-bit address space,
+  before it is pushed. The runners'
   own cores are newer than a Pi 4's and would not catch a stray ARMv8.1+ instruction.
   The test starts `mongod` and pings it. The entrypoint is tested separately: root user
   creation, `--auth`, and a restart.

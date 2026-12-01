@@ -46,6 +46,25 @@ EOF
 # binhost: a failed or changed MongoDB build does not redo them.
 RUN getuto && emerge --onlydeps "=dev-db/mongodb-${MONGODB_VERSION}*"
 
+# MongoDB's default allocator on arm64, Google's tcmalloc, maps memory at
+# addresses near 2^45. Raspberry Pi kernels give processes 39 bits, so it
+# aborts at startup ("MmapAligned() failed"). gperftools' tcmalloc, MongoDB's
+# allocator before 8.0, has no such requirement. "system" is the fallback.
+ARG ALLOCATOR=tcmalloc-gperf
+RUN <<EOF
+set -eu
+mkdir -p /etc/portage/env/dev-db
+cat > /etc/portage/env/dev-db/mongodb <<HOOK
+post_src_prepare() {
+	sed -i 's|//bazel/config:allocator=auto|//bazel/config:allocator=${ALLOCATOR}|' "\${S}/.bazelrc" || die
+	grep -q 'allocator=${ALLOCATOR}' "\${S}/.bazelrc" || die "could not set the allocator"
+	grep -q 'allocator=auto' "\${S}/.bazelrc" && die "allocator=auto left in .bazelrc"
+	return 0
+}
+HOOK
+cat /etc/portage/env/dev-db/mongodb
+EOF
+
 RUN emerge --buildpkg "=dev-db/mongodb-${MONGODB_VERSION}*" || { \
       tail -n 300 /var/tmp/portage/dev-db/mongodb-*/temp/build.log; exit 1; }
 
