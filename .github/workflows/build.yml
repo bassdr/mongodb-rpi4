@@ -134,8 +134,12 @@ jobs:
           sudo mount -t proc proc rootfs/proc
           sudo mount -t sysfs sys rootfs/sys
           sudo cp /usr/bin/qemu-aarch64-static rootfs/qemu
-          q() { sudo chroot rootfs /qemu -cpu cortex-a72 -R 0x8000000000 "$@"; }
-          q /usr/bin/mongod --version
+          q() { sudo chroot rootfs /qemu -cpu cortex-a72 "$@"; }
+          # The Pi's kernel gives processes a 39-bit address space. An allocator
+          # that cannot live in it (Google's tcmalloc) aborts on its first
+          # allocation, which --version already makes. The server itself runs
+          # without -R: qemu 8.2 asserts in page_find_range_empty under it.
+          sudo chroot rootfs /qemu -cpu cortex-a72 -R 0x8000000000 /usr/bin/mongod --version
           # in the foreground, as in the container: a crash shows its signal
           q /usr/bin/mongod --dbpath /test-db --bind_ip 127.0.0.1 --port 27500 \
             > mongod.out 2>&1 &
