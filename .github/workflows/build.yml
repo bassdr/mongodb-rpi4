@@ -136,13 +136,23 @@ jobs:
           sudo cp /usr/bin/qemu-aarch64-static rootfs/qemu
           q() { sudo chroot rootfs /qemu -cpu cortex-a72 -R 0x8000000000 "$@"; }
           q /usr/bin/mongod --version
+          # in the foreground, as in the container: a crash shows its signal
           q /usr/bin/mongod --dbpath /test-db --bind_ip 127.0.0.1 --port 27500 \
-            --fork --logpath /test-db/mongod.log \
-            || { sudo cat rootfs/test-db/mongod.log; exit 1; }
-          ok=$(q /usr/bin/mongo --quiet --norc --port 27500 \
-            --eval 'db.adminCommand({ping: 1}).ok')
-          q /usr/bin/mongod --dbpath /test-db --shutdown
-          [ "$ok" = 1 ] || { sudo cat rootfs/test-db/mongod.log; exit 1; }
+            > mongod.out 2>&1 &
+          pid=$!
+          ok=
+          for _ in $(seq 60); do
+            if [ ! -d /proc/$pid ]; then
+              wait $pid && rc=0 || rc=$?
+              echo "mongod exited with $rc"; tail -n 50 mongod.out; exit 1
+            fi
+            ok=$(q /usr/bin/mongo --quiet --norc --port 27500 \
+              --eval 'db.adminCommand({ping: 1}).ok' 2>/dev/null) && break
+            sleep 2
+          done
+          q /usr/bin/mongod --dbpath /test-db --shutdown || true
+          wait $pid || true
+          [ "$ok" = 1 ] || { tail -n 50 mongod.out; exit 1; }
 
       - name: Test the entrypoint
         run: |
