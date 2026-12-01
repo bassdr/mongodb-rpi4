@@ -58,10 +58,13 @@ bins="/usr/bin/mongod /usr/bin/mongos /usr/bin/mongo /bin/bash"
 # ldd, not lddtree: lddtree missed GCC's runtime (libatomic in
 # /usr/lib/gcc/...), which only the loader's own search finds
 if ldd $bins | grep 'not found'; then exit 1; fi
-libs=$(ldd $bins | awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }' | sort -u)
+libs=$(ldd $bins | awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// && $1 !~ /:$/ { print $1 }' | sort -u)
 for f in $bins $libs; do
 	cp -L --parents "$f" /out
 done
+# the loader finds /usr/lib/gcc/... through ld.so.cache only
+cp -rL --parents /etc/ld.so.conf /etc/ld.so.conf.d /out
+ldconfig -r /out
 ln -s bash /out/bin/sh
 chmod 0755 /out/usr/local/bin/docker-entrypoint.sh
 
