@@ -121,6 +121,8 @@ jobs:
       # catch an ARMv8.1+ instruction. qemu's cortex-a72 model would.
       # In a chroot of the image: `qemu -L` alone let the loader read the
       # runner's ld.so.cache and pick Ubuntu's libraries.
+      # -R limits the process to 512 GB of address space: Raspberry Pi kernels
+      # use 39-bit virtual addresses, where Google's tcmalloc cannot start.
       - name: Test on an emulated Cortex-A72
         run: |
           set -euo pipefail
@@ -132,7 +134,7 @@ jobs:
           sudo mount -t proc proc rootfs/proc
           sudo mount -t sysfs sys rootfs/sys
           sudo cp /usr/bin/qemu-aarch64-static rootfs/qemu
-          q() { sudo chroot rootfs /qemu -cpu cortex-a72 "$@"; }
+          q() { sudo chroot rootfs /qemu -cpu cortex-a72 -R 0x8000000000 "$@"; }
           q /usr/bin/mongod --version
           q /usr/bin/mongod --dbpath /test-db --bind_ip 127.0.0.1 --port 27500 \
             --fork --logpath /test-db/mongod.log
