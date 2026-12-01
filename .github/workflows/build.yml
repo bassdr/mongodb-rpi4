@@ -137,7 +137,8 @@ jobs:
           q() { sudo chroot rootfs /qemu -cpu cortex-a72 -R 0x8000000000 "$@"; }
           q /usr/bin/mongod --version
           q /usr/bin/mongod --dbpath /test-db --bind_ip 127.0.0.1 --port 27500 \
-            --fork --logpath /test-db/mongod.log
+            --fork --logpath /test-db/mongod.log \
+            || { sudo cat rootfs/test-db/mongod.log; exit 1; }
           ok=$(q /usr/bin/mongo --quiet --norc --port 27500 \
             --eval 'db.adminCommand({ping: 1}).ok')
           q /usr/bin/mongod --dbpath /test-db --shutdown
